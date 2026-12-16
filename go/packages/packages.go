@@ -243,6 +243,12 @@ type Config struct {
 	GoVersion string
 }
 
+// WithGoCommandPrefix gives a load's [Config.Context] an executable and arguments to
+// precede each Go command's arguments. It applies only to the built-in go list driver.
+func WithGoCommandPrefix(ctx context.Context, executable string, arguments ...string) context.Context {
+	return gocommand.WithCommandPrefix(ctx, executable, arguments...)
+}
+
 // Load loads and returns the Go packages named by the given patterns.
 //
 // The cfg parameter specifies loading options; nil behaves the same as an empty [Config].

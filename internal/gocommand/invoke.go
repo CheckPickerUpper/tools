@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,42 @@ type Runner struct {
 	// serialized guards the ability to run a go command serially,
 	// to avoid deadlocks when claiming workers.
 	serialized chan struct{}
+}
+
+// commandPrefix is the executable and fixed arguments preceding a Go invocation.
+type commandPrefix struct {
+	executable string
+	arguments  []string
+}
+
+// commandPrefixKey locates an explicitly selected Go invocation prefix.
+type commandPrefixKey struct{}
+
+// WithCommandPrefix gives Go invocations under ctx an explicit command to run.
+func WithCommandPrefix(ctx context.Context, executable string, arguments ...string) context.Context {
+	return context.WithValue(ctx, commandPrefixKey{}, commandPrefix{executable: executable, arguments: slices.Clone(arguments)})
+}
+
+// commandFor constructs the default Go command or applies the caller's invocation prefix.
+func commandFor(ctx context.Context, goArguments []string) *exec.Cmd {
+	if prefix, selected := ctx.Value(commandPrefixKey{}).(commandPrefix); selected {
+		return exec.Command(prefix.executable, slices.Concat(prefix.arguments, goArguments)...)
+	}
+	return exec.Command("go", goArguments...)
+}
+
+// MissingDefaultGo reports a failed lookup of the default Go executable.
+func MissingDefaultGo(ctx context.Context, err error) bool {
+	_, selected := ctx.Value(commandPrefixKey{}).(commandPrefix)
+	lookup, isLookup := err.(*exec.Error)
+	return !selected && isLookup && lookup.Name == "go" && lookup.Err == exec.ErrNotFound
+}
+
+// PrefixLookupError keeps a selected executable's own lookup error and name.
+func PrefixLookupError(ctx context.Context, err error) (*exec.Error, bool) {
+	_, selected := ctx.Value(commandPrefixKey{}).(commandPrefix)
+	lookup, isLookup := err.(*exec.Error)
+	return lookup, selected && isLookup
 }
 
 const maxInFlight = 10
@@ -187,12 +224,13 @@ func (i *Invocation) runWithFriendlyError(ctx context.Context, stdout, stderr io
 	rawError = i.run(ctx, stdout, stderr)
 	if rawError != nil {
 		friendlyError = rawError
-		// Check for 'go' executable not being found.
-		if ee, ok := rawError.(*exec.Error); ok && ee.Err == exec.ErrNotFound {
-			friendlyError = fmt.Errorf("go command required, not found: %v", ee)
+		if MissingDefaultGo(ctx, rawError) {
+			friendlyError = fmt.Errorf("go command required, not found: %v", rawError)
 		}
 		if ctx.Err() != nil {
 			friendlyError = ctx.Err()
+		} else if lookup, isLookup := PrefixLookupError(ctx, rawError); isLookup {
+			return lookup, lookup
 		}
 		friendlyError = fmt.Errorf("err: %v: stderr: %s", friendlyError, stderr)
 	}
@@ -246,7 +284,7 @@ func (i *Invocation) run(ctx context.Context, stdout, stderr io.Writer) error {
 		appendOverlayFlag()
 		goArgs = append(goArgs, i.Args...)
 	}
-	cmd := exec.Command("go", goArgs...)
+	cmd := commandFor(ctx, goArgs)
 	setProcessGroup(cmd)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr

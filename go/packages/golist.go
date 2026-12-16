@@ -940,9 +940,11 @@ func (state *golistState) invokeGo(verb string, args ...string) (*bytes.Buffer, 
 
 	stdout, stderr, friendlyErr, err := state.runner.RunRaw(cfg.Context, inv)
 	if err != nil {
-		// Check for 'go' executable not being found.
-		if ee, ok := err.(*exec.Error); ok && ee.Err == exec.ErrNotFound {
+		if gocommand.MissingDefaultGo(cfg.Context, err) {
 			return nil, fmt.Errorf("'go list' driver requires 'go', but %s", exec.ErrNotFound)
+		}
+		if lookup, isLookup := gocommand.PrefixLookupError(cfg.Context, err); isLookup {
+			return nil, lookup
 		}
 
 		exitErr, ok := err.(*exec.ExitError)
